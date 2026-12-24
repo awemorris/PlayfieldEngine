@@ -1,0 +1,67 @@
+# Quick macOS build check.
+#
+# Runs only for pushes to the "ci-macos" branch. It builds for arm64 and
+# never signs, uploads, or publishes anything.
+
+name: macOS check
+
+on:
+  push:
+    branches: [ ci-macos ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-check
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Suika3 (${{ matrix.preset }})
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [ macos, macos-cli ]
+    steps:
+      - name: Checkout Suika3
+        uses: actions/checkout@v4
+        with:
+          repository: awemorris/suika3
+          ref: main
+          path: suika3
+
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+        with:
+          path: pushed
+
+      - name: Replace the copy of Playfield Engine in Suika3
+        shell: bash
+        run: |
+          mv suika3/external/PlayfieldEngine "$RUNNER_TEMP/replaced"
+          cp -R pushed suika3/external/PlayfieldEngine
+
+      - name: Build for arm64 only
+        shell: bash
+        working-directory: suika3
+        run: |
+          for file in CMakeLists.txt external/PlayfieldEngine/cmake/toolchains/macos.cmake; do
+              sed -i '' 's/x86_64;arm64/arm64/' "$file"
+              grep -q '"arm64"' "$file"
+          done
+          cmake --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }} 2>&1 | tee build.log
+
+      - name: Check warnings
+        shell: bash
+        working-directory: suika3
+        run: |
+          # Bundled libraries and NoctLang are not counted.
+          if grep 'warning:' build.log | grep -vE '/lib/|/NoctLang/|^ld: ' | sort -u > own.txt; then
+              cat own.txt
+              echo "::error::New warnings in our own sources."
+              exit 1
+          fi
